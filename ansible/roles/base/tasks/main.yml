@@ -1,0 +1,84 @@
+---
+- name: Update package cache
+  apt:
+    update_cache: yes
+    cache_valid_time: 3600
+
+- name: Install base packages
+  apt:
+    name:
+      - git
+      - curl
+      - wget
+      - vim
+      - htop
+      - screen
+      - python3
+      - python3-pip
+      - python3-venv
+      - build-essential
+      - cmake
+      - pkg-config
+      - libusb-1.0-0-dev
+      - udev
+    state: present
+
+- name: Configure timezone
+  timezone:
+    name: "{{ timezone | default('UTC') }}"
+
+- name: Set hostname
+  hostname:
+    name: "{{ inventory_hostname }}"
+  when: inventory_hostname != ansible_hostname
+
+- name: Update /etc/hosts
+  lineinfile:
+    path: /etc/hosts
+    regexp: '^127\.0\.1\.1'
+    line: "127.0.1.1 {{ inventory_hostname }}"
+    backup: yes
+
+- name: Enable SSH service
+  systemd:
+    name: ssh
+    enabled: yes
+    state: started
+
+- name: Configure SSH for key-based authentication
+  lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+    backup: yes
+  loop:
+    - { regexp: '^#?PasswordAuthentication', line: 'PasswordAuthentication no' }
+    - { regexp: '^#?PubkeyAuthentication', line: 'PubkeyAuthentication yes' }
+    - { regexp: '^#?PermitRootLogin', line: 'PermitRootLogin no' }
+  notify: restart ssh
+
+- name: Create arena user
+  user:
+    name: "{{ arena_user }}"
+    groups: sudo,dialout,gpio,i2c,spi
+    shell: /bin/bash
+    create_home: yes
+    append: yes
+
+- name: Create arena directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ arena_user }}"
+    group: "{{ arena_user }}"
+    mode: '0755'
+  loop:
+    - "{{ arena_home }}"
+    - "{{ arena_log_dir }}"
+    - /etc/arena
+
+- name: Install arena motd
+  copy:
+    src: motd
+    dest: /etc/motd
+    mode: '0644'

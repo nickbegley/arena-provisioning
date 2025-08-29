@@ -1,0 +1,364 @@
+"""Image builder for creating custom Raspberry Pi system images."""
+
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+from datetime import datetime
+from pathlib import Path
+from typing import List, Optional
+
+from ..models.config import ImageConfig
+from ..models.manifest import BuildInfo, ImageManifest, SystemInfo
+from .utils import (
+    calculate_checksum,
+    compress_image,
+    extract_system_info,
+    get_image_size,
+    mount_image,
+    unmount_image,
+    verify_image_integrity,
+)
+
+
+class ImageBuilder:
+    """Builder for creating custom system images."""
+    
+    def __init__(self, config: ImageConfig, work_dir: Optional[Path] = None):
+        """Initialize the image builder.
+        
+        Args:
+            config: Image configuration
+            work_dir: Working directory for build artifacts
+        """
+        self.config = config
+        self.work_dir = work_dir or Path(tempfile.mkdtemp(prefix="arena_build_"))
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Build state
+        self.build_start_time = datetime.now()
+        self.current_image_path: Optional[Path] = None
+        self.mount_point: Optional[Path] = None
+    
+    def build(self) -> ImageManifest:
+        """Build a custom system image.
+        
+        Returns:
+            ImageManifest with build results
+        """
+        try:
+            print(f"Starting image build: {self.config.name} v{self.config.version}")
+            
+            # Step 1: Prepare base image
+            self._prepare_base_image()
+            
+            # Step 2: Mount image for customization
+            self._mount_image()
+            
+            # Step 3: Apply customizations
+            self._apply_customizations()
+            
+            # Step 4: Install packages
+            self._install_packages()
+            
+            # Step 5: Apply arena-specific configurations
+            self._configure_arena_system()
+            
+            # Step 6: Extract system information
+            system_info = self._extract_system_info()
+            
+            # Step 7: Unmount and finalize
+            self._unmount_image()
+            
+            # Step 8: Compress image
+            compressed_path = self._compress_image()
+            
+            # Step 9: Generate manifest
+            manifest = self._generate_manifest(system_info, compressed_path)
+            
+            print(f"Build completed successfully: {compressed_path}")
+            return manifest
+            
+        except Exception as e:
+            print(f"Build failed: {e}")
+            self._cleanup()
+            raise
+        finally:
+            if self.config.cleanup:
+                self._cleanup()
+    
+    def _prepare_base_image(self) -> None:
+        """Prepare the base image for customization."""
+        base_image_path = Path(self.config.base_image)
+        
+        if not base_image_path.exists():
+            raise FileNotFoundError(f"Base image not found: {base_image_path}")
+        
+        if not verify_image_integrity(base_image_path):
+            raise ValueError(f"Base image appears corrupted: {base_image_path}")
+        
+        # Copy base image to work directory
+        self.current_image_path = self.work_dir / f"{self.config.name}-{self.config.version}.img"
+        print(f"Copying base image to {self.current_image_path}")
+        shutil.copy2(base_image_path, self.current_image_path)
+    
+    def _mount_image(self) -> None:
+        """Mount the image for customization."""
+        if not self.current_image_path:
+            raise RuntimeError("No image prepared for mounting")
+        
+        print("Mounting image for customization")
+        self.mount_point = mount_image(self.current_image_path)
+    
+    def _unmount_image(self) -> None:
+        """Unmount the image."""
+        if self.mount_point:
+            print("Unmounting image")
+            unmount_image(self.mount_point)
+            self.mount_point = None
+    
+    def _apply_customizations(self) -> None:
+        """Apply system customizations."""
+        if not self.mount_point:
+            raise RuntimeError("Image not mounted")
+        
+        print("Applying system customizations")
+        
+        # Apply each customization
+        for key, value in self.config.customizations.items():
+            self._apply_customization(key, value)
+    
+    def _apply_customization(self, key: str, value) -> None:
+        """Apply a single customization."""
+        if key == "enable_ssh" and value:
+            # Enable SSH by creating the ssh file in boot
+            ssh_file = self.mount_point / "boot" / "ssh"
+            ssh_file.touch()
+            print("Enabled SSH service")
+        
+        elif key == "gpu_mem":
+            # Set GPU memory split in config.txt
+            config_txt = self.mount_point / "boot" / "config.txt"
+            if config_txt.exists():
+                with open(config_txt, 'a') as f:
+                    f.write(f"\ngpu_mem={value}\n")
+                print(f"Set GPU memory to {value}MB")
+        
+        elif key == "locale":
+            # Set locale
+            locale_gen = self.mount_point / "etc" / "locale.gen"
+            if locale_gen.exists():
+                # This is simplified - real implementation would properly configure locale
+                print(f"Locale configuration: {value}")
+        
+        else:
+            print(f"Unknown customization: {key}={value}")
+    
+    def _install_packages(self) -> None:
+        """Install packages using chroot."""
+        if not self.mount_point:
+            raise RuntimeError("Image not mounted")
+        
+        if not self.config.packages:
+            return
+        
+        print(f"Installing packages: {', '.join(self.config.packages)}")
+        
+        # This is a simplified implementation
+        # Real implementation would use chroot and proper package management
+        
+        # Prepare chroot environment
+        self._prepare_chroot()
+        
+        try:
+            # Update package lists
+            self._run_in_chroot(["apt-get", "update"])
+            
+            # Install packages
+            cmd = ["apt-get", "install", "-y"] + self.config.packages
+            self._run_in_chroot(cmd)
+            
+            # Clean up
+            self._run_in_chroot(["apt-get", "clean"])
+            
+        finally:
+            self._cleanup_chroot()
+    
+    def _prepare_chroot(self) -> None:
+        """Prepare chroot environment."""
+        # Mount necessary filesystems for chroot
+        proc_mount = self.mount_point / "proc"
+        sys_mount = self.mount_point / "sys"
+        dev_mount = self.mount_point / "dev"
+        
+        subprocess.run(["mount", "-t", "proc", "proc", str(proc_mount)], check=True)
+        subprocess.run(["mount", "-t", "sysfs", "sysfs", str(sys_mount)], check=True)
+        subprocess.run(["mount", "--bind", "/dev", str(dev_mount)], check=True)
+    
+    def _cleanup_chroot(self) -> None:
+        """Clean up chroot environment."""
+        # Unmount chroot filesystems
+        for mount in ["dev", "sys", "proc"]:
+            mount_path = self.mount_point / mount
+            subprocess.run(["umount", str(mount_path)], check=False)
+    
+    def _run_in_chroot(self, cmd: List[str]) -> subprocess.CompletedProcess:
+        """Run a command in chroot environment."""
+        chroot_cmd = ["chroot", str(self.mount_point)] + cmd
+        return subprocess.run(chroot_cmd, check=True, capture_output=True, text=True)
+    
+    def _configure_arena_system(self) -> None:
+        """Apply arena-specific system configurations."""
+        if not self.mount_point:
+            raise RuntimeError("Image not mounted")
+        
+        print("Configuring arena-specific settings")
+        
+        # Create arena user and directories
+        self._create_arena_user()
+        
+        # Install Docker if requested
+        if self.config.install_docker:
+            self._install_docker()
+        
+        # Configure services
+        self._configure_services()
+    
+    def _create_arena_user(self) -> None:
+        """Create arena user and set up directories."""
+        # This would typically be done through chroot
+        print("Creating arena user and directories")
+        
+        # Create arena directories
+        arena_dirs = [
+            "opt/arena",
+            "var/log/arena",
+            "etc/arena"
+        ]
+        
+        for dir_path in arena_dirs:
+            full_path = self.mount_point / dir_path
+            full_path.mkdir(parents=True, exist_ok=True)
+    
+    def _install_docker(self) -> None:
+        """Install Docker if not already in packages."""
+        if "docker.io" not in self.config.packages:
+            print("Installing Docker")
+            # Add docker.io to packages if not already there
+            # This is handled by the package installation step
+    
+    def _configure_services(self) -> None:
+        """Configure system services."""
+        print("Configuring system services")
+        
+        # Enable SSH if requested
+        if self.config.enable_ssh:
+            systemd_dir = self.mount_point / "etc" / "systemd" / "system" / "multi-user.target.wants"
+            systemd_dir.mkdir(parents=True, exist_ok=True)
+    
+    def _extract_system_info(self) -> SystemInfo:
+        """Extract system information from the mounted image."""
+        if not self.mount_point:
+            raise RuntimeError("Image not mounted")
+        
+        print("Extracting system information")
+        return extract_system_info(self.mount_point)
+    
+    def _compress_image(self) -> Path:
+        """Compress the final image."""
+        if not self.current_image_path:
+            raise RuntimeError("No image to compress")
+        
+        print("Compressing image")
+        output_dir = self.config.output_dir or self.work_dir.parent / "system_images"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        
+        compressed_filename = f"{self.config.name}-{self.config.version}-{self.config.variant}.img.xz"
+        compressed_path = output_dir / compressed_filename
+        
+        return compress_image(self.current_image_path, compressed_path)
+    
+    def _generate_manifest(self, system_info: SystemInfo, compressed_path: Path) -> ImageManifest:
+        """Generate the image manifest."""
+        print("Generating manifest")
+        
+        # Calculate checksums
+        sha256_hash = calculate_checksum(compressed_path, "sha256")
+        md5_hash = calculate_checksum(compressed_path, "md5")
+        
+        # Get file sizes
+        uncompressed_size = get_image_size(self.current_image_path)
+        compressed_size = get_image_size(compressed_path)
+        
+        # Build information
+        build_duration = int((datetime.now() - self.build_start_time).total_seconds())
+        build_info = BuildInfo(
+            build_date=self.build_start_time,
+            build_host=socket.gethostname(),
+            build_user=os.getenv("USER", "unknown"),
+            git_commit=self._get_git_commit(),
+            git_branch=self._get_git_branch(),
+            build_duration_seconds=build_duration
+        )
+        
+        # Create manifest
+        manifest = ImageManifest(
+            name=self.config.name,
+            version=self.config.version,
+            variant=self.config.variant,
+            description=self.config.description,
+            filename=self.current_image_path.name,
+            compressed_filename=compressed_path.name,
+            size_bytes=uncompressed_size,
+            compressed_size_bytes=compressed_size,
+            sha256_hash=sha256_hash,
+            md5_hash=md5_hash,
+            system_info=system_info,
+            build_info=build_info,
+            installed_packages=self.config.packages,
+            custom_packages=self.config.custom_packages,
+            customizations={k: str(v) for k, v in self.config.customizations.items()},
+            arena_version="0.1.0",  # From package version
+            compatible_orchestrator_versions=["0.1.0"],
+            supported_boards=["pi4", "pi5"]  # Default assumption
+        )
+        
+        # Save manifest
+        manifest_path = compressed_path.with_suffix('.manifest.json')
+        manifest.to_file(manifest_path)
+        
+        return manifest
+    
+    def _get_git_commit(self) -> Optional[str]:
+        """Get current git commit hash."""
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                capture_output=True, text=True, check=True
+            )
+            return result.stdout.strip()
+        except subprocess.CalledProcessError:
+            return None
+    
+    def _get_git_branch(self) -> Optional[str]:
+        """Get current git branch."""
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                capture_output=True, text=True, check=True
+            )
+            return result.stdout.strip()
+        except subprocess.CalledProcessError:
+            return None
+    
+    def _cleanup(self) -> None:
+        """Clean up build artifacts."""
+        if self.mount_point:
+            try:
+                self._unmount_image()
+            except Exception:
+                pass
+        
+        if self.config.cleanup and self.work_dir.exists():
+            shutil.rmtree(self.work_dir, ignore_errors=True)

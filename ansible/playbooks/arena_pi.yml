@@ -1,0 +1,28 @@
+---
+- name: Configure Raspberry Pi for Arena
+  hosts: arena_pi
+  become: yes
+  gather_facts: yes
+  
+  vars:
+    arena_user: arena
+    arena_home: /opt/arena
+    arena_log_dir: /var/log/arena
+    
+  roles:
+    - base
+    - docker
+    - toolchains
+    - udev
+    - arena_config
+  
+  post_tasks:
+    - name: Display arena configuration summary
+      debug:
+        msg: |
+          Arena Pi configuration completed:
+          - Hostname: {{ ansible_hostname }}
+          - IP Address: {{ ansible_default_ipv4.address }}
+          - Arena user: {{ arena_user }}
+          - Arena home: {{ arena_home }}
+          - Docker installed: {{ docker_installed | default('yes') }}

@@ -1,0 +1,40 @@
+# Base Raspberry Pi 4 configuration for Arena
+name: "arena-pi"
+version: "20250829"
+variant: "base"
+description: "Base Raspberry Pi 4 image for embedded test arena"
+
+# Base image (this would be downloaded separately)
+base_image: "2024-07-04-raspios-bookworm-arm64-lite.img"
+target_arch: "arm64"
+
+# System packages to install
+packages:
+  - git
+  - python3-venv
+  - docker.io
+  - screen
+  - htop
+  - vim
+  - curl
+  - wget
+  - build-essential
+  - cmake
+  - pkg-config
+  - libusb-1.0-0-dev
+  - openocd
+  - gdb-multiarch
+
+# System customizations
+customizations:
+  enable_ssh: true
+  gpu_mem: 16
+  locale: "en_US.UTF-8"
+
+# Arena-specific settings
+enable_ssh: true
+install_docker: true
+install_arena_tools: true
+
+# Build settings
+cleanup: true

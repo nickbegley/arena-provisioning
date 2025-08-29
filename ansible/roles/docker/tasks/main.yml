@@ -1,0 +1,91 @@
+---
+- name: Install Docker dependencies
+  apt:
+    name:
+      - apt-transport-https
+      - ca-certificates
+      - curl
+      - gnupg
+      - lsb-release
+    state: present
+
+- name: Add Docker GPG key
+  apt_key:
+    url: https://download.docker.com/linux/debian/gpg
+    state: present
+
+- name: Add Docker repository
+  apt_repository:
+    repo: "deb [arch=arm64] https://download.docker.com/linux/debian {{ ansible_distribution_release }} stable"
+    state: present
+    update_cache: yes
+
+- name: Install Docker
+  apt:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-compose-plugin
+    state: present
+
+- name: Start and enable Docker service
+  systemd:
+    name: docker
+    enabled: yes
+    state: started
+
+- name: Add arena user to docker group
+  user:
+    name: "{{ arena_user }}"
+    groups: docker
+    append: yes
+
+- name: Configure Docker daemon
+  copy:
+    content: |
+      {
+        "log-driver": "json-file",
+        "log-opts": {
+          "max-size": "10m",
+          "max-file": "3"
+        },
+        "storage-driver": "overlay2"
+      }
+    dest: /etc/docker/daemon.json
+    mode: '0644'
+  notify: restart docker
+
+- name: Create Docker systemd override directory
+  file:
+    path: /etc/systemd/system/docker.service.d
+    state: directory
+    mode: '0755'
+
+- name: Set Docker service limits
+  copy:
+    content: |
+      [Service]
+      LimitNOFILE=1048576
+      LimitNPROC=1048576
+      LimitCORE=infinity
+      TasksMax=infinity
+    dest: /etc/systemd/system/docker.service.d/override.conf
+    mode: '0644'
+  notify:
+    - reload systemd
+    - restart docker
+
+- name: Verify Docker installation
+  command: docker --version
+  register: docker_version
+  changed_when: false
+
+- name: Set docker_installed fact
+  set_fact:
+    docker_installed: yes
+    docker_version_output: "{{ docker_version.stdout }}"
+
+- name: Display Docker version
+  debug:
+    msg: "Docker installed: {{ docker_version_output }}"

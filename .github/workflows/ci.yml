@@ -1,0 +1,200 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+  release:
+    types: [ published ]
+
+env:
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  test:
+    name: Test and Lint
+    runs-on: ubuntu-latest
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+    
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e ".[dev]"
+    
+    - name: Lint with flake8
+      run: |
+        flake8 arena_provisioning tests --count --select=E9,F63,F7,F82 --show-source --statistics
+        flake8 arena_provisioning tests --count --exit-zero --max-complexity=10 --max-line-length=88 --statistics
+    
+    - name: Format check with black
+      run: |
+        black --check arena_provisioning tests
+    
+    - name: Import sort check with isort
+      run: |
+        isort --check-only arena_provisioning tests
+    
+    - name: Type check with mypy
+      run: |
+        mypy arena_provisioning
+    
+    - name: Test with pytest
+      run: |
+        pytest tests/ --cov=arena_provisioning --cov-report=xml --cov-report=term-missing
+    
+    - name: Upload coverage to Codecov
+      uses: codecov/codecov-action@v3
+      with:
+        file: ./coverage.xml
+        flags: unittests
+        name: codecov-umbrella
+
+  build-package:
+    name: Build Python Package
+    runs-on: ubuntu-latest
+    needs: test
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+    
+    - name: Install build dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install build twine
+    
+    - name: Build package
+      run: |
+        python -m build
+    
+    - name: Check package
+      run: |
+        twine check dist/*
+    
+    - name: Upload package artifacts
+      uses: actions/upload-artifact@v3
+      with:
+        name: python-package
+        path: dist/
+
+  ansible-lint:
+    name: Ansible Lint
+    runs-on: ubuntu-latest
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+    
+    - name: Install Ansible and ansible-lint
+      run: |
+        pip install ansible ansible-lint
+    
+    - name: Lint Ansible playbooks
+      run: |
+        ansible-lint ansible/
+
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+    
+    - name: Install security tools
+      run: |
+        pip install bandit safety
+    
+    - name: Run bandit security scan
+      run: |
+        bandit -r arena_provisioning/
+    
+    - name: Check dependencies for security vulnerabilities
+      run: |
+        safety check
+
+  publish:
+    name: Publish Package
+    runs-on: ubuntu-latest
+    needs: [test, build-package, ansible-lint, security-scan]
+    if: github.event_name == 'release' && github.event.action == 'published'
+    
+    steps:
+    - name: Download package artifacts
+      uses: actions/download-artifact@v3
+      with:
+        name: python-package
+        path: dist/
+    
+    - name: Publish to PyPI
+      uses: pypa/gh-action-pypi-publish@release/v1
+      with:
+        password: ${{ secrets.PYPI_API_TOKEN }}
+
+  build-image:
+    name: Build System Image
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+    
+    - name: Install arena-provisioning
+      run: |
+        pip install -e .
+    
+    - name: Create mock base image for testing
+      run: |
+        mkdir -p base_images
+        # Create a minimal mock image for CI testing
+        dd if=/dev/zero of=base_images/mock-raspios.img bs=1M count=100
+        # Create a simple partition table
+        echo "label: dos" | sfdisk base_images/mock-raspios.img
+    
+    - name: Update config for CI
+      run: |
+        sed -i 's|2024-07-04-raspios-bookworm-arm64-lite.img|base_images/mock-raspios.img|' configs/pi4-base.yaml
+        # Disable actual package installation for CI
+        sed -i '/packages:/,/^[^ ]/ { /^  -/d; }' configs/pi4-base.yaml
+    
+    - name: Test image factory CLI
+      run: |
+        # Test CLI commands without actually building
+        arena-image-factory --help
+        arena-image-factory list
+        arena-image-factory stats
+    
+    - name: Validate configuration
+      run: |
+        python -c "
+        from arena_provisioning.models.config import ImageConfig
+        from pathlib import Path
+        config = ImageConfig.from_yaml(Path('configs/pi4-base.yaml'))
+        print(f'Config loaded: {config.name} v{config.version}')
+        "

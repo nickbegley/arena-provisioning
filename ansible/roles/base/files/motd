@@ -1,0 +1,15 @@
+█████╗ ██████╗ ███████╗███╗   ██╗ █████╗ 
+██╔══██╗██╔══██╗██╔════╝████╗  ██║██╔══██╗
+███████║██████╔╝█████╗  ██╔██╗ ██║███████║
+██╔══██║██╔══██╗██╔══╝  ██║╚██╗██║██╔══██║
+██║  ██║██║  ██║███████╗██║ ╚████║██║  ██║
+╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═══╝╚═╝  ╚═╝
+
+Embedded Test Arena - Raspberry Pi Node
+
+This device is configured for automated embedded testing.
+- Arena home: /opt/arena
+- Logs: /var/log/arena
+- User: arena
+
+For support, see: https://github.com/nickbegley/arena-provisioning
