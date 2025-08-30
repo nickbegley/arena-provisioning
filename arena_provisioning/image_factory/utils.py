@@ -153,8 +153,11 @@ def unmount_image(mount_point: Path) -> None:
     
     if result.returncode == 0:
         device = result.stdout.strip()
-        # Extract loop device name (remove partition suffix)
-        loop_device = device.rstrip('p0123456789')
+        # Extract loop device name (remove partition suffix like p2)
+        if 'p' in device:
+            loop_device = device.rsplit('p', 1)[0]
+        else:
+            loop_device = device
         
         # Unmount
         subprocess.run(['umount', str(mount_point)], check=True)

@@ -102,6 +102,31 @@ class ImageBuilder:
         self.current_image_path = self.work_dir / f"{self.config.name}-{self.config.version}.img"
         print(f"Copying base image to {self.current_image_path}")
         shutil.copy2(base_image_path, self.current_image_path)
+        
+        # Expand the image to provide more space for packages
+        self._expand_image()
+    
+    def _expand_image(self) -> None:
+        """Expand the image size to accommodate package installations."""
+        if not self.current_image_path:
+            raise RuntimeError("No image to expand")
+        
+        print("Expanding image size for package installation...")
+        
+        # Add 2GB to the image (should be enough for all packages)
+        additional_size = "2G"
+        
+        # Use truncate to expand the image file
+        subprocess.run([
+            "truncate", "-s", f"+{additional_size}", str(self.current_image_path)
+        ], check=True)
+        
+        # Use parted to expand the partition table
+        subprocess.run([
+            "parted", str(self.current_image_path), "resizepart", "2", "100%"
+        ], check=True)
+        
+        print(f"Image expanded by {additional_size}")
     
     def _mount_image(self) -> None:
         """Mount the image for customization."""
@@ -110,6 +135,36 @@ class ImageBuilder:
         
         print("Mounting image for customization")
         self.mount_point = mount_image(self.current_image_path)
+        
+        # Expand the filesystem to use the new space
+        self._expand_filesystem()
+    
+    def _expand_filesystem(self) -> None:
+        """Expand the filesystem to use the expanded partition space."""
+        if not self.current_image_path:
+            raise RuntimeError("No image to expand filesystem")
+        
+        print("Expanding filesystem to use available space...")
+        
+        # Find the loop device for the image
+        result = subprocess.run(
+            ['losetup', '-j', str(self.current_image_path)],
+            capture_output=True, text=True, check=True
+        )
+        
+        if result.stdout:
+            # Extract loop device name
+            loop_device = result.stdout.split(':')[0]
+            root_partition = f"{loop_device}p2"
+            
+            # Resize the filesystem
+            subprocess.run([
+                "resize2fs", root_partition
+            ], check=True)
+            
+            print("Filesystem expanded successfully")
+        else:
+            print("Warning: Could not find loop device for filesystem expansion")
     
     def _unmount_image(self) -> None:
         """Unmount the image."""
@@ -131,6 +186,9 @@ class ImageBuilder:
     
     def _apply_customization(self, key: str, value) -> None:
         """Apply a single customization."""
+        if not self.mount_point:
+            return
+            
         if key == "enable_ssh" and value:
             # Enable SSH by creating the ssh file in boot
             ssh_file = self.mount_point / "boot" / "ssh"
@@ -165,28 +223,36 @@ class ImageBuilder:
         
         print(f"Installing packages: {', '.join(self.config.packages)}")
         
-        # This is a simplified implementation
-        # Real implementation would use chroot and proper package management
-        
         # Prepare chroot environment
         self._prepare_chroot()
         
         try:
+            # Set up networking for chroot
+            self._setup_chroot_networking()
+            
             # Update package lists
+            print("Updating package lists...")
             self._run_in_chroot(["apt-get", "update"])
             
             # Install packages
-            cmd = ["apt-get", "install", "-y"] + self.config.packages
+            print("Installing packages...")
+            cmd = ["apt-get", "install", "-y", "--no-install-recommends"] + self.config.packages
             self._run_in_chroot(cmd)
             
             # Clean up
+            print("Cleaning up package cache...")
             self._run_in_chroot(["apt-get", "clean"])
+            self._run_in_chroot(["apt-get", "autoremove", "-y"])
             
         finally:
+            self._cleanup_chroot_networking()
             self._cleanup_chroot()
     
     def _prepare_chroot(self) -> None:
         """Prepare chroot environment."""
+        if not self.mount_point:
+            raise RuntimeError("Image not mounted")
+            
         # Mount necessary filesystems for chroot
         proc_mount = self.mount_point / "proc"
         sys_mount = self.mount_point / "sys"
@@ -196,8 +262,38 @@ class ImageBuilder:
         subprocess.run(["mount", "-t", "sysfs", "sysfs", str(sys_mount)], check=True)
         subprocess.run(["mount", "--bind", "/dev", str(dev_mount)], check=True)
     
+    def _setup_chroot_networking(self) -> None:
+        """Set up networking for chroot environment."""
+        if not self.mount_point:
+            return
+        
+        # Copy host's resolv.conf for DNS resolution
+        host_resolv = Path("/etc/resolv.conf")
+        chroot_resolv = self.mount_point / "etc" / "resolv.conf"
+        
+        if host_resolv.exists():
+            # Backup original resolv.conf
+            if chroot_resolv.exists():
+                shutil.copy2(chroot_resolv, str(chroot_resolv) + ".backup")
+            shutil.copy2(host_resolv, chroot_resolv)
+    
+    def _cleanup_chroot_networking(self) -> None:
+        """Clean up chroot networking setup."""
+        if not self.mount_point:
+            return
+        
+        # Restore original resolv.conf if backup exists
+        chroot_resolv = self.mount_point / "etc" / "resolv.conf"
+        backup_resolv = Path(str(chroot_resolv) + ".backup")
+        
+        if backup_resolv.exists():
+            shutil.move(backup_resolv, chroot_resolv)
+    
     def _cleanup_chroot(self) -> None:
         """Clean up chroot environment."""
+        if not self.mount_point:
+            return
+        
         # Unmount chroot filesystems
         for mount in ["dev", "sys", "proc"]:
             mount_path = self.mount_point / mount
@@ -206,7 +302,14 @@ class ImageBuilder:
     def _run_in_chroot(self, cmd: List[str]) -> subprocess.CompletedProcess:
         """Run a command in chroot environment."""
         chroot_cmd = ["chroot", str(self.mount_point)] + cmd
-        return subprocess.run(chroot_cmd, check=True, capture_output=True, text=True)
+        try:
+            return subprocess.run(chroot_cmd, check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as e:
+            print(f"Command failed: {' '.join(chroot_cmd)}")
+            print(f"Exit code: {e.returncode}")
+            print(f"STDOUT: {e.stdout}")
+            print(f"STDERR: {e.stderr}")
+            raise
     
     def _configure_arena_system(self) -> None:
         """Apply arena-specific system configurations."""
@@ -227,6 +330,9 @@ class ImageBuilder:
     
     def _create_arena_user(self) -> None:
         """Create arena user and set up directories."""
+        if not self.mount_point:
+            return
+            
         # This would typically be done through chroot
         print("Creating arena user and directories")
         
@@ -250,6 +356,9 @@ class ImageBuilder:
     
     def _configure_services(self) -> None:
         """Configure system services."""
+        if not self.mount_point:
+            return
+            
         print("Configuring system services")
         
         # Enable SSH if requested
@@ -281,6 +390,9 @@ class ImageBuilder:
     
     def _generate_manifest(self, system_info: SystemInfo, compressed_path: Path) -> ImageManifest:
         """Generate the image manifest."""
+        if not self.current_image_path:
+            raise RuntimeError("No image path available for manifest generation")
+            
         print("Generating manifest")
         
         # Calculate checksums
