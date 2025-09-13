@@ -321,6 +321,9 @@ class ImageBuilder:
         # Create arena user and directories
         self._create_arena_user()
         
+        # Configure SSH keys
+        self._configure_ssh_keys()
+        
         # Install Docker if requested
         if self.config.install_docker:
             self._install_docker()
@@ -336,6 +339,17 @@ class ImageBuilder:
         # This would typically be done through chroot
         print("Creating arena user and directories")
         
+        # Create arena user via chroot
+        try:
+            # Create arena user with home directory
+            self._run_in_chroot([
+                "useradd", "-m", "-s", "/bin/bash", "-G", "sudo,docker", "arena"
+            ])
+            print("Created arena user")
+        except subprocess.CalledProcessError:
+            # User might already exist, that's okay
+            print("Arena user already exists or creation failed")
+        
         # Create arena directories
         arena_dirs = [
             "opt/arena",
@@ -346,6 +360,75 @@ class ImageBuilder:
         for dir_path in arena_dirs:
             full_path = self.mount_point / dir_path
             full_path.mkdir(parents=True, exist_ok=True)
+        
+        # Ensure arena user owns their directories
+        try:
+            self._run_in_chroot(["chown", "-R", "arena:arena", "/home/arena"])
+            self._run_in_chroot(["chown", "-R", "arena:arena", "/opt/arena"])
+        except subprocess.CalledProcessError:
+            print("Warning: Could not set ownership for arena directories")
+    
+    def _configure_ssh_keys(self) -> None:
+        """Configure SSH keys for the arena user."""
+        if not self.mount_point:
+            return
+        
+        # Collect all SSH keys from config
+        all_ssh_keys = []
+        
+        # Add keys directly specified in config
+        all_ssh_keys.extend(self.config.ssh_keys)
+        
+        # Add keys from files
+        for key_file_path in self.config.ssh_key_files:
+            # Expand user home directory (~) and resolve path
+            expanded_path = Path(key_file_path).expanduser().resolve()
+            if expanded_path.exists():
+                try:
+                    with open(expanded_path, 'r') as f:
+                        key_content = f.read().strip()
+                        if key_content:
+                            all_ssh_keys.append(key_content)
+                            print(f"Loaded SSH key from {key_file_path} -> {expanded_path}")
+                except Exception as e:
+                    print(f"Warning: Could not read SSH key file {key_file_path}: {e}")
+            else:
+                print(f"Warning: SSH key file not found: {key_file_path} -> {expanded_path}")
+        
+        if not all_ssh_keys:
+            print("No SSH keys to configure")
+            return
+        
+        print(f"Configuring {len(all_ssh_keys)} SSH key(s) for arena user")
+        
+        # Create .ssh directory for arena user
+        arena_ssh_dir = self.mount_point / "home" / "arena" / ".ssh"
+        arena_ssh_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Set proper permissions on .ssh directory
+        arena_ssh_dir.chmod(0o700)
+        
+        # Create authorized_keys file
+        authorized_keys_path = arena_ssh_dir / "authorized_keys"
+        
+        # Write all SSH keys to authorized_keys
+        with open(authorized_keys_path, 'w') as f:
+            for key in all_ssh_keys:
+                # Ensure key ends with newline
+                if not key.endswith('\n'):
+                    key += '\n'
+                f.write(key)
+        
+        # Set proper permissions on authorized_keys
+        authorized_keys_path.chmod(0o600)
+        
+        # Set ownership to arena user (UID/GID will be resolved in chroot)
+        try:
+            self._run_in_chroot(["chown", "-R", "arena:arena", "/home/arena/.ssh"])
+            print("SSH keys configured successfully")
+        except (subprocess.CalledProcessError, FileNotFoundError) as e:
+            print(f"Warning: Could not set ownership on SSH directory: {e}")
+            print("SSH keys configured (ownership will be set during actual build)")
     
     def _install_docker(self) -> None:
         """Install Docker if not already in packages."""

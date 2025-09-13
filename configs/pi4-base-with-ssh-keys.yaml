@@ -1,0 +1,50 @@
+# Base Raspberry Pi 4 configuration for Arena with SSH key injection
+name: "arena-pi"
+version: "20250829"
+variant: "base-ssh-keys"
+description: "Base Raspberry Pi 4 image for embedded test arena with SSH key injection"
+
+# Base image (this would be downloaded separately)
+base_image: "2024-07-04-raspios-bookworm-arm64-lite.img"
+target_arch: "arm64"
+
+# System packages to install
+packages:
+  - git
+  - python3-venv
+  - docker.io
+  - screen
+  - htop
+  - vim
+  - curl
+  - wget
+  - build-essential
+  - cmake
+  - pkg-config
+  - libusb-1.0-0-dev
+  - openocd
+  - gdb-multiarch
+
+# System customizations
+customizations:
+  enable_ssh: true
+  gpu_mem: 16
+  locale: "en_US.UTF-8"
+
+# Arena-specific settings
+enable_ssh: true
+install_docker: true
+install_arena_tools: true
+
+# SSH key configuration
+# ssh_keys:
+  # Example SSH public keys (replace with your actual keys)
+  # - "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC7... user@example.com"
+  # - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... user@workstation"
+
+ssh_key_files:
+  # Paths to SSH public key files (will be read during build)
+  - "~/.ssh/id_rsa_arena_pi.pub"
+
+# Build settings
+cleanup: true

@@ -39,6 +39,10 @@ class ImageConfig(BaseModel):
     install_docker: bool = Field(default=True, description="Install Docker")
     install_arena_tools: bool = Field(default=True, description="Install arena toolchain")
     
+    # SSH key configuration
+    ssh_keys: List[str] = Field(default_factory=list, description="SSH public keys to inject")
+    ssh_key_files: List[str] = Field(default_factory=list, description="Paths to SSH public key files")
+    
     @validator('target_arch')
     def validate_arch(cls, v):
         """Validate target architecture."""
