@@ -381,8 +381,17 @@ class ImageBuilder:
         
         # Add keys from files
         for key_file_path in self.config.ssh_key_files:
-            # Expand user home directory (~) and resolve path
-            expanded_path = Path(key_file_path).expanduser().resolve()
+            # Handle path expansion, considering sudo environment
+            if key_file_path.startswith('~/'):
+                # If running under sudo, try to get the original user's home
+                original_user = os.getenv('SUDO_USER')
+                if original_user:
+                    expanded_path = Path(f"/home/{original_user}") / key_file_path[2:]
+                else:
+                    expanded_path = Path(key_file_path).expanduser().resolve()
+            else:
+                expanded_path = Path(key_file_path).resolve()
+                
             if expanded_path.exists():
                 try:
                     with open(expanded_path, 'r') as f:

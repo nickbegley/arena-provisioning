@@ -624,17 +624,32 @@ main() {
         exit 0
     fi
     
-    # Find the built image (arena-image-factory should have created it)
+    # Find the built image (arena-image-factory creates compressed images)
     local built_image=""
-    for img in "$output_dir"/*.img; do
+    
+    # Look for compressed images first (.img.xz)
+    for img in "$output_dir"/*.img.xz; do
         if [[ -f "$img" ]]; then
             built_image="$img"
             break
         fi
     done
     
+    # If no compressed image found, look for uncompressed (.img)
+    if [[ -z "$built_image" ]]; then
+        for img in "$output_dir"/*.img; do
+            if [[ -f "$img" ]]; then
+                built_image="$img"
+                break
+            fi
+        done
+    fi
+    
     if [[ -z "$built_image" ]]; then
         log_error "Built image not found in output directory"
+        log_info "Expected to find .img.xz or .img files in: $output_dir"
+        log_info "Contents of output directory:"
+        ls -la "$output_dir" || true
         exit 1
     fi
     

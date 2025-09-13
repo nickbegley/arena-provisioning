@@ -44,7 +44,7 @@ install_arena_tools: true
 
 ssh_key_files:
   # Paths to SSH public key files (will be read during build)
-  - "~/.ssh/id_rsa_arena_pi.pub"
+  - "/home/nick/.ssh/id_rsa_arena_pi.pub"
 
 # Build settings
 cleanup: true

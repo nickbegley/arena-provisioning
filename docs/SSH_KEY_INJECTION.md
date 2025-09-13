@@ -65,9 +65,9 @@ ssh_keys:
   - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... user@workstation"
 
 ssh_key_files:
-  # Paths to SSH public key files
-  - "~/.ssh/id_rsa.pub"
-  - "~/.ssh/id_ed25519.pub"
+  # Paths to SSH public key files (use absolute paths when building with sudo)
+  - "/home/username/.ssh/id_rsa.pub"
+  - "/home/username/.ssh/id_ed25519.pub"
 
 # Build settings
 cleanup: true
@@ -145,6 +145,20 @@ If you see warnings like "SSH key file not found", ensure:
 - The file path is correct and accessible
 - The file exists and is readable
 - Use absolute paths or paths relative to the build directory
+
+**Important**: When the image builder runs with `sudo` privileges (which is required for mounting images), the tilde (`~`) expansion resolves to the root user's home directory (`/root`) instead of your user's home directory. To avoid this issue:
+
+1. **Use absolute paths** in your configuration:
+   ```yaml
+   ssh_key_files:
+     - "/home/yourusername/.ssh/id_rsa.pub"
+   ```
+
+2. **Or use the SUDO_USER environment variable** (the builder automatically handles this):
+   ```yaml
+   ssh_key_files:
+     - "~/.ssh/id_rsa.pub"  # Will resolve to /home/$SUDO_USER/.ssh/id_rsa.pub
+   ```
 
 ### SSH Connection Issues
 
