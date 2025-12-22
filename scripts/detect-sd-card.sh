@@ -18,24 +18,24 @@ MAX_SD_SIZE_GB=128
 
 # Logging functions
 log_info() {
-    echo -e "${BLUE}[INFO]${NC} $1"
+    echo -e "${BLUE}[INFO]${NC} $1" >&2
 }
 
 log_success() {
-    echo -e "${GREEN}[SUCCESS]${NC} $1"
+    echo -e "${GREEN}[SUCCESS]${NC} $1" >&2
 }
 
 log_warning() {
-    echo -e "${YELLOW}[WARNING]${NC} $1"
+    echo -e "${YELLOW}[WARNING]${NC} $1" >&2
 }
 
 log_error() {
-    echo -e "${RED}[ERROR]${NC} $1"
+    echo -e "${RED}[ERROR]${NC} $1" >&2
 }
 
 # Show usage
 show_usage() {
-    cat << EOF
+    cat << EOF >&2
 Usage: $0 [OPTIONS] [IMAGE_FILE]
 
 Detect and flash SD cards with Arena images.
@@ -122,8 +122,8 @@ detect_sd_cards() {
         local model=$(cat "$device/device/model" 2>/dev/null | tr -d ' ' || echo "Unknown")
         
         devices+=("$dev_path")
-        
-        echo "  [$count] $dev_path - $(human_size $size_bytes) ($vendor $model)"
+
+        echo "  [$count] $dev_path - $(human_size $size_bytes) ($vendor $model)" >&2
         ((count++))
     done
     
@@ -204,7 +204,7 @@ list_images() {
         if [[ -f "$img" ]] && [[ "$img" != *.sha256 ]] && [[ "$img" != *.manifest.json ]]; then
             local size=$(du -h "$img" | cut -f1)
             local date=$(stat -c %y "$img" | cut -d' ' -f1)
-            echo "  $(basename "$img") ($size, created: $date)"
+            echo "  $(basename "$img") ($size, created: $date)" >&2
             ((count++))
         fi
     done
@@ -326,7 +326,7 @@ flash_image() {
     if [[ "$force" != "true" ]]; then
         log_warning "⚠️  WARNING: This will COMPLETELY ERASE $device ⚠️"
         log_warning "All data on the device will be lost!"
-        echo
+        echo >&2
         read -p "Type 'YES' to continue: " -r confirmation
         
         if [[ "$confirmation" != "YES" ]]; then
